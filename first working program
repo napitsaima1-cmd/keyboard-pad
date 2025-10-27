@@ -1,0 +1,191 @@
+from machine import Pin
+from time import sleep, ticks_ms, ticks_diff
+import time
+
+# Correct key map (matches your keypad pattern)
+keys = [
+    ['1', '2', '3', 'A'],
+    ['4', '5', '6', 'B'],
+    ['7', '8', '9', 'C'],
+    ['*', '0', '#', 'D']
+]
+
+# Row and Column pins
+row_pins = [Pin(pin, Pin.OUT) for pin in (9, 10, 11, 12)]
+col_pins = [Pin(pin, Pin.IN, Pin.PULL_DOWN) for pin in (6, 5, 4, 3)]
+
+# LED pins
+led_pins = [Pin(pin, Pin.OUT) for pin in (21, 20, 19, 18)]
+
+# Global variable to store the sequence of keys
+key_sequence = ""
+
+# --- Constants for Blink Time ---
+SEQUENCE_1234_DURATION_SEC = 30 
+BLINK_SPEED_MS = 100 
+# Debounce delay is used for the non-blocking scan frequency
+SCAN_DELAY_MS = 20 
+
+# Function to turn off all LEDs
+def leds_off():
+    """Turns off all LEDs."""
+    for led in led_pins:
+        led.value(0)
+
+# Function to scan keypad (Non-blocking version for the interrupt loop)
+# This function is used to check for a key press without halting execution.
+def check_for_interrupt_key():
+    """Scans for an interrupt key (*, #, 0) and returns True if found."""
+    
+    # Temporarily set all columns to PULL_DOWN before scanning
+    for col in col_pins:
+        col.init(Pin.IN, Pin.PULL_DOWN)
+        
+    for r, row in enumerate(row_pins):
+        row.value(1) # Activate current row
+        for c, col in enumerate(col_pins):
+            if col.value():
+                # Key press detected
+                key = keys[r][c]
+                if key in ('*', '#', '0'):
+                    row.value(0) # Deactivate row
+                    return True # Interrupt key found
+                
+        row.value(0) # Deactivate row
+    return False
+
+# Function to blink all LEDs for a duration (NOW INTERRUPTIBLE)
+def blink_all_leds(duration_sec, blink_speed_ms):
+    print("Blinking sequence STARTED. Press *, #, or 0 to interrupt.")
+    
+    start_time = time.ticks_ms()
+    end_time = start_time + (duration_sec * 1000)
+    last_toggle_time = start_time
+    
+    # Loop continues for the specified duration OR until interrupted
+    while time.ticks_ms() < end_time:
+        
+        # --- Interrupt Check ---
+        if check_for_interrupt_key():
+            print("Interrupt key pressed! Stopping blink sequence.")
+            leds_off()
+            # Must return a special value to notify the main loop
+            return True 
+        
+        # --- Blinking Logic (Non-Blocking) ---
+        current_time = time.ticks_ms()
+        if time.ticks_diff(current_time, last_toggle_time) >= BLINK_SPEED_MS:
+            # Toggle the LED state
+            new_state = 1 - led_pins[0].value()
+            for led in led_pins:
+                led.value(new_state)
+            last_toggle_time = current_time
+            
+        # Small delay to prevent the loop from consuming all CPU resources
+        sleep(SCAN_DELAY_MS / 1000.0) 
+    
+    # If the loop finishes without an interrupt
+    leds_off()
+    return False # No interrupt occurred
+
+# Function to scan keypad (Original blocking version for main loop sequence input)
+def get_key():
+    """Scans the keypad and returns the pressed key or None."""
+    for r, row in enumerate(row_pins):
+        row.value(1)
+        for c, col in enumerate(col_pins):
+            if col.value():
+                sleep(0.05) # Debounce check
+                if col.value():
+                    row.value(0)
+                    return keys[r][c]
+        row.value(0)
+    return None
+
+print("Keypad LED control ready...")
+leds_off() # Start clean
+
+# --- Main Loop ---
+while True:
+    key = get_key()
+    
+    if key:
+        print("Key pressed:", key)
+        
+        # --- Stop Command Logic (Priority) ---
+        if key in ('*', '#', '0'):
+            print("Stop command detected. Turning off all LEDs.")
+            leds_off()
+            key_sequence = "" # Reset sequence for the next command
+            sleep(0.3)
+            continue 
+
+        # --- Update Key Sequence ---
+        key_sequence += key
+        if len(key_sequence) > 4:
+            key_sequence = key_sequence[-4:]
+            
+        print("Current sequence:", key_sequence)
+
+        # --- Check for Multi-Key Sequences ---
+        
+        # Sequence 1: 1234 - Blink all LEDs for 30 seconds (INTERRUPTIBLE)
+        if key_sequence == '1234':
+            print(f"Sequence '1234' detected: Blinking all LEDs for {SEQUENCE_1234_DURATION_SEC} seconds.")
+            
+            # The new blink function returns True if interrupted
+            was_interrupted = blink_all_leds(SEQUENCE_1234_DURATION_SEC, BLINK_SPEED_MS) 
+            
+            if was_interrupted:
+                # If interrupted, the stop key has already been handled and the LEDs are off.
+                pass
+            
+            key_sequence = "" # Reset sequence after action
+
+        # Sequence 2: 4567 - Blink and Hold for 2 seconds (Blocking)
+        elif key_sequence == '4567':
+            # This sequence is still blocking and NOT interruptible with the current setup
+            print("Sequence '4567' detected: Blink and Hold for 2 seconds (NOT interruptible).")
+            # Blink sequence
+            for _ in range(3): 
+                for led in led_pins:
+                    led.value(1)
+                sleep(0.15)
+                for led in led_pins:
+                    led.value(0)
+                sleep(0.15)
+            
+            # Hold (stay ON) for 2 seconds
+            for led in led_pins:
+                led.value(1)
+            sleep(2.0)
+            leds_off()
+            key_sequence = "" 
+            
+        # --- Single-Key Control Logic ---
+
+        # Keys for Individual LED Control
+        elif key == 'A':
+            print("Key 'A' pressed: LED 1 ON.")
+            leds_off() 
+            led_pins[0].value(1)
+            
+        elif key == 'B':
+            print("Key 'B' pressed: LED 2 ON.")
+            leds_off() 
+            led_pins[1].value(1)
+            
+        elif key == 'C':
+            print("Key 'C' pressed: LED 3 ON.")
+            leds_off()
+            led_pins[2].value(1)
+            
+        elif key == 'D': 
+            print("Key 'D' pressed: LED 4 ON.")
+            leds_off() 
+            led_pins[3].value(1)
+        
+        sleep(0.3) # Debounce delay after processing a key
+    
+    else:
+        sleep(0.01)
